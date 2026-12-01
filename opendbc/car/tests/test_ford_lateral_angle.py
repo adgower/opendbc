@@ -260,3 +260,33 @@ class TestAngleLateralResult(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class TestPathAngleOnTheWire(unittest.TestCase):
+  """The car controller sends -path_angle. LatCtlPath_An_Actl is 11 bits unsigned with offset -0.5, so a wire value
+  below -0.5 packs as the top of the range: a full command the other way."""
+
+  def test_largest_path_angle_reads_back_in_its_own_sign(self):
+    from opendbc.can import CANPacker
+    from opendbc.can.dbc import DBC
+    from opendbc.car import Bus
+    from opendbc.car.ford import fordcan
+    from opendbc.car.ford.values import DBC as FORD_DBC
+
+    dbc_name = FORD_DBC[CAR.LINCOLN_NAVIGATOR_MK4][Bus.pt]
+    packer = CANPacker(dbc_name)
+    msg = next(m for m in DBC(dbc_name).msgs.values() if m.name == "LateralMotionControl2")
+    sig = msg.sigs["LatCtlPath_An_Actl"]
+    can = MagicMock(main=0)
+
+    for curvature in (0.2, -0.2):
+      lateral = LateralAngle(MagicMock(carFingerprint=CAR.LINCOLN_NAVIGATOR_MK4, flags=0))
+      cc = MockCC(latActive=True)
+      cs = MockCS(out=MockCSOut(vEgoRaw=5.0, yawRate=0.0))
+      for _ in range(100):
+        result = lateral.update(cc, cs, MockActuators(curvature=curvature))
+
+      sent = -result.path_angle
+      _, dat, _ = fordcan.create_lat_ctl2_msg(packer, can, 1, 0., sent, 0., 0., 0)
+      on_wire = sig.get_raw_value(dat) * sig.factor + sig.offset
+      self.assertAlmostEqual(on_wire, sent, delta=sig.factor, msg=f"curvature {curvature}")

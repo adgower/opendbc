@@ -8,7 +8,7 @@ parameter or device API. Existing below25mph tracking remains the baseline.
 import math
 from functools import lru_cache
 from opendbc.car.ford.lateral_angle import clip, interp
-from opendbc.car.ford.lateral_angle import AngleLateralResult, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES, FORD_DBC_PATH_ANGLE_MIN, FORD_DBC_PATH_ANGLE_MAX
+from opendbc.car.ford.lateral_angle import AngleLateralResult, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES, PATH_ANGLE_LIMIT
 from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.ford.lateral_angle_tracking_budget import BudgetedTrackingPrototype
 from opendbc.car.ford.lateral_angle_low_speed_prototype import smoothstep
@@ -177,7 +177,7 @@ class RollAwareMapping(BudgetedTrackingPrototype):
       self.release_pending = False
     else:
       target = base.path_angle + self.map_delta
-      target = float(clip(target, FORD_DBC_PATH_ANGLE_MIN, FORD_DBC_PATH_ANGLE_MAX))
+      target = float(clip(target, -PATH_ANGLE_LIMIT, PATH_ANGLE_LIMIT))
       rate = float(interp(float(CS.out.vEgoRaw), _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES))
       result = float(clip(target, previous - rate, previous + rate))
     self.final_residual = result - base.path_angle

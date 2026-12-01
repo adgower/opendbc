@@ -4,7 +4,7 @@ import math
 from collections import deque
 from statistics import median
 from opendbc.car.ford.lateral_angle import interp
-from opendbc.car.ford.lateral_angle import AngleLateralResult, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES
+from opendbc.car.ford.lateral_angle import AngleLateralResult, PATH_ANGLE_LIMIT, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES
 from opendbc.car.ford.lateral_angle_sustained_unwind import SustainedErrorUnwind as Installed, SustainedTracking
 from opendbc.car.ford.lateral_angle_high_speed import HighSpeedReduction
 from opendbc.car.ford.values import CarControllerParams
@@ -404,7 +404,7 @@ class CalibratedMidUnwind(Installed):
       desired = stock.path_angle
     if not CC.latActive or self.reference.human_turn_active:
       desired = stock.path_angle
-    desired = max(-0.5, min(0.5235, desired))
+    desired = max(-PATH_ANGLE_LIMIT, min(PATH_ANGLE_LIMIT, desired))
     actual = desired
     if self.enabled and CC.latActive and not self.reference.human_turn_active:
       rate = float(interp(v, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES))

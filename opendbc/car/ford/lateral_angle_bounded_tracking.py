@@ -6,7 +6,7 @@ is before its unchanged range/rate bounds. No learned/integral state is used.
 import math
 from opendbc.car.ford.lateral_angle import clip, interp
 from opendbc.car.ford.lateral_angle import (
-  AngleLateralResult, FORD_DBC_PATH_ANGLE_MIN, FORD_DBC_PATH_ANGLE_MAX,
+  AngleLateralResult, PATH_ANGLE_LIMIT,
   _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES,
 )
 from opendbc.car.ford.lateral_angle_low_speed_prototype import smoothstep
@@ -78,7 +78,7 @@ class BoundedTrackingPrototype(VeryLowSpeedGainPrototype):
         current_curvature+CarControllerParams.CURVATURE_ERROR))
     path_angle = kappa_cmd*v_ego*self.get_curvature_factor(v_ego,kappa_cmd)
     path_angle += self.correction(v_ego,kappa_cmd,current_curvature,path_angle,CS.out.steeringPressed)
-    path_angle = float(clip(path_angle,FORD_DBC_PATH_ANGLE_MIN,FORD_DBC_PATH_ANGLE_MAX))
+    path_angle = float(clip(path_angle,-PATH_ANGLE_LIMIT,PATH_ANGLE_LIMIT))
     soft_roc = float(interp(v_ego,_SOFT_ROC_SPEEDS,_SOFT_ROC_VALUES))
     path_angle = float(clip(path_angle,self.path_angle_last-soft_roc,self.path_angle_last+soft_roc))
     self.path_angle_last = path_angle

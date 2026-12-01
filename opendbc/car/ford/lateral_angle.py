@@ -48,6 +48,9 @@ class AngleLateralResult:
 # DBC path_angle signal limits (rad). Safety uses the same in ford.h.
 FORD_DBC_PATH_ANGLE_MIN = -0.5
 FORD_DBC_PATH_ANGLE_MAX = 0.5235
+# path_angle is sent as -path_angle, so its limit either way is the signal's -0.5: a wire value below -0.5
+# packs as the top of the range, a full command the other way.
+PATH_ANGLE_LIMIT = -FORD_DBC_PATH_ANGLE_MIN
 
 
 # Neutral gain for non-tuned platforms (simple/neutral baseline)
@@ -194,8 +197,8 @@ class LateralAngle:
     # Core angle-mode formula
     path_angle = kappa_cmd * v_ego * curvature_factor
 
-    # Clamp to DBC signal range
-    path_angle = float(clip(path_angle, FORD_DBC_PATH_ANGLE_MIN, FORD_DBC_PATH_ANGLE_MAX))
+    # Clamp to the signal's range as sent (-path_angle)
+    path_angle = float(clip(path_angle, -PATH_ANGLE_LIMIT, PATH_ANGLE_LIMIT))
 
     # Soft ROC limit
     soft_roc = float(interp(v_ego, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES))

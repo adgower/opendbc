@@ -82,6 +82,8 @@ class FordCarDocs(CarDocs):
 
     if CP.carFingerprint in (CAR.FORD_F_150_MK14, CAR.FORD_F_150_LIGHTNING_MK1, CAR.FORD_EXPEDITION_MK4):
       self.setup_video = "https://www.youtube.com/watch?v=MewJc9LYp9M"
+    elif CP.carFingerprint in (CAR.LINCOLN_NAVIGATOR_MK4, CAR.LINCOLN_NAVIGATOR_MK4_2022):
+      self.setup_video = "https://www.youtube.com/watch?v=CZsjGJOTj8E"
 
 
 @dataclass
@@ -157,6 +159,15 @@ class CAR(Platforms):
   FORD_EXPEDITION_MK4 = FordCANFDPlatformConfig(
     [FordCarDocs("Ford Expedition 2022-24", "Co-Pilot360 Assist 2.0", hybrid=False)],
     CarSpecs(wheelbase=3.69, steerRatio=17.0),
+  )
+  LINCOLN_NAVIGATOR_MK4 = FordCANFDPlatformConfig(
+    [FordCarDocs("Lincoln Navigator (standard wheelbase) 2023", "Lincoln Co-Pilot360 2.0")],
+    CarSpecs(wheelbase=3.1115, steerRatio=19.6),
+  )
+  # The 2022 camera is also found on Expedition. Keep the observed firmware sets separate.
+  LINCOLN_NAVIGATOR_MK4_2022 = FordCANFDPlatformConfig(
+    [FordCarDocs("Lincoln Navigator (standard wheelbase) 2022", "Lincoln Co-Pilot360 2.0")],
+    LINCOLN_NAVIGATOR_MK4.specs,
   )
   FORD_F_150_MK14 = FordCANFDPlatformConfig(
     [FordCarDocs("Ford F-150 2021-23", "Co-Pilot360 Assist 2.0", hybrid=True)],
@@ -255,6 +266,8 @@ def match_fw_to_car_fuzzy(live_fw_versions: LiveFwVersions, vin: str, offline_fw
     if valid_expected_ecus.issubset(valid_found_ecus):
       candidates.add(candidate)
 
+  candidates.difference_update(FUZZY_EXCLUDED_PLATFORMS)
+
   # BluePilot: last resort when the firmware told us nothing; stays flagged fuzzy because a VIN
   # identifies the vehicle, not its ADAS hardware
   if not candidates:
@@ -262,6 +275,10 @@ def match_fw_to_car_fuzzy(live_fw_versions: LiveFwVersions, vin: str, offline_fw
     candidates = match_vin_to_car(vin)
 
   return candidates
+
+
+# Navigator and Expedition share platform codes. Require the exact firmware for each Navigator year.
+FUZZY_EXCLUDED_PLATFORMS = {CAR.LINCOLN_NAVIGATOR_MK4, CAR.LINCOLN_NAVIGATOR_MK4_2022}
 
 
 # All of these ECUs must be present and are expected to have platform codes we can match

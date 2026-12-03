@@ -8,7 +8,7 @@ import numpy as np
 from opendbc.car.ford.lateral_angle import AngleLateralResult, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES, interp
 
 
-def opening_preview(model, direction):
+def opening_preview(model, direction, *, sustained=False):
   """Require same-direction curvature without tightening over 0.25–1.25 s."""
   yaw = np.asarray(model.orientationRate.z)
   velocity = np.asarray(model.velocity.x)
@@ -17,7 +17,13 @@ def opening_preview(model, direction):
           and np.isfinite(horizon).all() and np.all(np.diff(horizon) > 0) and np.isfinite(yaw).all() and np.isfinite(velocity).all()):
     return False
   signed = direction * np.interp((.25, .5, .75, 1., 1.25), horizon, yaw / np.maximum(2., velocity))
-  return bool(min(signed) > 0 and max(signed[1:]) <= 1.05 * signed[0])
+  return bool(min(signed) > 0 and max(signed[1:]) <= 1.05 * signed[0] and
+              (not sustained or min(signed[2], signed[4]) >= .85 * signed[0]))
+
+
+def packed_path_angle(angle):
+  # The Ford DBC packs the negative path angle in 0.0005 rad increments.
+  return 1000 - math.floor((.5 - angle) / .0005 + .5)
 
 
 def lower_quantile(ordered):
@@ -34,6 +40,9 @@ class SteadyCurveRelief:
     self.history = deque()
     self.previous = None
     self.handoff = False
+    self.highway_band = False
+    self.previous_receipt = None
+    self.last_output_ns = 0
     self.loaded_bend_band = False
     self.generation = None
     self.source_stamps = ()
@@ -43,14 +52,41 @@ class SteadyCurveRelief:
   def reset_history(self):
     self.demands.clear()
     self.history.clear()
+    self.previous_receipt = None
+
+  def _confirm_highway_yaw(self, now, requested, observation, yaw_stamps):
+    # Both independent yaw sources must exceed the largest demand that could
+    # still be taking effect. A repeated receipt cannot advance the streak.
+    boundary = now - 600_000_000
+    confirmed = False
+    if len(self.demands) > 1 and self.demands[0][0] <= boundary:
+      (t0, a0), (t1, a1) = self.demands[0], self.demands[1]
+      first = a0 + (boundary - t0) * (a1 - a0) / (t1 - t0)
+      direction = math.copysign(1., requested)
+      peak = max(direction * (first if stamp <= boundary else value) for stamp, value in self.demands)
+      confirmed = observation - peak >= max(.06, .075 * peak)
+    prev = self.previous_receipt
+    count = int(confirmed)
+    if confirmed and prev and 0 < now - prev[0] <= 100_000_000 and all(a > b for a, b in zip(yaw_stamps, prev[1], strict=True)):
+      count += prev[2]
+    self.previous_receipt = (now, yaw_stamps, count)
+    return count >= 3
 
   def _confirm_with_full_history(self, stock_path, policy, state):
     speed = state.vEgo
     evidence = policy.latest_evidence
-    if (not (self.loaded_bend_band or 63 * .44704 <= speed <= 66 * .44704) or evidence is None or
+    if (not (self.highway_band or self.loaded_bend_band or 63 * .44704 <= speed <= 66 * .44704) or evidence is None or
         policy.model is None or not state.cruiseState.enabled or state.vehicleSensorsInvalid or policy.human_turn_active):
       self.reset_history()
       return False
+
+    if self.highway_band:
+      model = policy.model
+      if (len(evidence['stamps']) != 3 or str(model.meta.laneChangeState) != 'off' or
+          len(model.laneLines) != 4 or len(model.laneLineProbs) < 3 or
+          not all(.82 <= model.laneLineProbs[i] <= 1. for i in (1, 2))):
+        self.reset_history()
+        return False
 
     now = evidence['t']
     sat_ns, unsaturated, yaw_ns, yaw_dps = self.read_inputs()
@@ -72,8 +108,12 @@ class SteadyCurveRelief:
       self.reset_history()
     self.demands.append((now, requested))
     oldest = now - 400_000_000
-    while len(self.demands) > 1 and self.demands[1][0] < oldest:
+    retention = now - 600_000_000 if self.highway_band else oldest
+    while len(self.demands) > 1 and self.demands[1][0] < retention:
       self.demands.popleft()
+    observation = min(-direction * math.radians(yaw_dps), direction * evidence['yaw']) * speed
+    if self.highway_band:
+      corroborated = self._confirm_highway_yaw(now, requested, observation, (evidence['stamps'][2], yaw_ns))
     if self.demands[0][0] > oldest:
       return False
     times, loads = zip(*self.demands, strict=True)
@@ -83,7 +123,7 @@ class SteadyCurveRelief:
     if demand <= min_demand or abs(requested) >= max_requested or direction * preceding <= 0:
       self.history.clear()
       return False
-    excess = min(-direction * math.radians(yaw_dps), direction * evidence['yaw']) * speed - demand
+    excess = observation - demand
     wheel = (evidence['actual'] - evidence['target']) * (1 if evidence['target'] > 0 else -1 if evidence['target'] < 0 else 0)
     self.history.append((now, demand, excess, wheel))
     while self.history[0][0] < now - 1_500_000_000:
@@ -99,11 +139,11 @@ class SteadyCurveRelief:
     if (median(excesses) < max(.06, .075 * demand) or lower_quantile(excesses) < .005
         or median(wheels) <= .55 or lower_quantile(wheels) <= .15):
       return False
-    key = (policy.model_ns, direction)
+    key = (policy.model_ns, direction, self.highway_band)
     if self.preview_key != key:
       self.preview_key = key
-      self.preview_ok = opening_preview(policy.model, direction)
-    return self.preview_ok
+      self.preview_ok = opening_preview(policy.model, direction, sustained=self.highway_band)
+    return self.preview_ok and (not self.highway_band or corroborated)
 
   def confirmed(self, stock_path, policy, state):
     if self._confirm_with_full_history(stock_path, policy, state):
@@ -149,7 +189,11 @@ class SteadyCurveRelief:
     # End the mid-speed correction before the existing 51–54 mph trim.
     loaded_bend_band = (47 * .44704 <= state.vEgo < 51 * .44704 and
                         47 * .44704 <= state.vEgoRaw < 51 * .44704)
-    if loaded_bend_band != self.loaded_bend_band:
+    highway_band = (72 * .44704 <= state.vEgo < 76 * .44704 and
+                    72 * .44704 <= state.vEgoRaw < 76 * .44704)
+    if highway_band != self.highway_band or loaded_bend_band != self.loaded_bend_band:
+      self.highway_band = highway_band
+      self.last_output_ns = 0
       self.reset_history()
       self.handoff = False
       self.loaded_bend_band = loaded_bend_band
@@ -160,6 +204,15 @@ class SteadyCurveRelief:
       self.handoff = False
       return stock
     trim = self.confirmed(path, policy, state)
+    if highway_band:
+      ev = policy.latest_evidence
+      now = ev['t'] if ev is not None else 0
+      previous_ns, self.last_output_ns = self.last_output_ns, now
+      if trim and previous is not None:
+        current = packed_path_angle(path)
+        inward = packed_path_angle(path - math.copysign(.0005, path))
+        last = packed_path_angle(previous)
+        trim = 15_000_000 < now - previous_ns < 77_000_000 and abs(last - inward) < abs(last - current)
     if previous is None or not (trim or self.handoff):
       self.handoff = False
       return stock

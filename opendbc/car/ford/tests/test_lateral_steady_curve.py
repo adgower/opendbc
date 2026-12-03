@@ -208,3 +208,54 @@ def test_earlier_loaded_bend_requires_corroboration_and_valid_context(fault):
   else:
     f.generation += 1
   assert f.step() == f.path
+
+
+def highway_fixture(direction=1):
+  f = Fixture(direction, mph=74.)
+  m = f.policy.model
+  m.meta = NS(laneChangeState='off')
+  m.laneLines = [None] * 4
+  m.laneLineProbs = [0., .95, .95, 0.]
+  return f
+
+
+@pytest.mark.parametrize('direction', [-1, 1])
+def test_steady_highway_bend_skips_new_movement_and_can_hold_one_outward_count(direction):
+  f = highway_fixture(direction)
+  for _ in range(60):
+    assert f.step() == f.path
+  before = f.path
+  f.path += direction * .0005
+  assert f.step() == pytest.approx(before)
+  f.path = before
+  assert f.step() == before
+
+
+@pytest.mark.parametrize('blocker', ['raw_speed', 'confidence', 'planner_lane_change', 'blinker', 'preview', 'same_gyro_receipt'])
+def test_highway_hold_clears_at_boundaries_or_uncertain_evidence(blocker):
+  f = highway_fixture()
+  for _ in range(60):
+    assert f.step() == f.path
+  if blocker == 'raw_speed':
+    f.state.vEgoRaw = 76 * .44704
+  elif blocker == 'confidence':
+    f.policy.model.laneLineProbs[2] = .7
+  elif blocker == 'planner_lane_change':
+    f.policy.model.meta.laneChangeState = 'laneChangeStarting'
+  elif blocker == 'blinker':
+    f.state.leftBlinker = True
+  elif blocker == 'preview':
+    f.policy.model.orientationRate.z[-1] *= .7
+  else:
+    f.yaw_age = 50_000_000
+  f.path += .0005
+  assert f.step() == f.path
+
+
+def test_incomplete_highway_motion_receipt_clears_history():
+  f = highway_fixture()
+  for _ in range(60):
+    f.step()
+  f.policy.latest_evidence['stamps'] = (f.now, f.now)
+  assert not f.relief.confirmed(f.path, f.policy, f.state)
+  assert not f.relief.history

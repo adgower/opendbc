@@ -80,7 +80,9 @@ class CenteredCommandHold:
       return False
     ford_ay = -math.radians(ford) * state.vEgo
     self.history.append((now, request, min(ford_ay, gyro_ay), max(ford_ay, gyro_ay)))
-    while now - self.history[0][0] > 3_000_000_000:
+    # The paired 60–65 mph runs have slower steering reversals than the high-speed runs.
+    horizon_ns = 4_000_000_000 if state.vEgo < 65 * .44704 else 3_000_000_000
+    while now - self.history[0][0] > horizon_ns:
       self.history.popleft()
     if now - self.history[0][0] < 2_000_000_000:
       return None
@@ -101,9 +103,11 @@ class CenteredCommandHold:
     result = self.installed.apply(stock, policy, control, state)
     path = result.path_angle
     previous, self.previous = self.previous, path
+    low_band = 60 * .44704 <= state.vEgo < 65 * .44704 and 60 * .44704 <= state.vEgoRaw < 65 * .44704
+    high_band = 78 * .44704 <= state.vEgo < 85 * .44704 and 78 * .44704 <= state.vEgoRaw < 85 * .44704
     if (not control.latActive or policy.human_turn_active or state.vehicleSensorsInvalid or not state.cruiseState.enabled
         or state.steeringPressed or state.brakePressed or state.gasPressed or state.leftBlinker or state.rightBlinker
-        or not (78 * .44704 <= state.vEgo < 85 * .44704 and 78 * .44704 <= state.vEgoRaw < 85 * .44704)):
+        or not (low_band or high_band)):
       self.reset()
       return result
     # This is the installed high-speed branch's own untrimmed wheel-target reference.

@@ -118,3 +118,27 @@ def test_generation_and_sensor_timestamp_regression_clear_history():
   assert not f.step(99)
   f.yaw_age=0
   assert not any([f.step(i) for i in range(100,140)])
+
+
+@pytest.mark.parametrize(('mph','expected'), [(59.99, False), (60., True), (64.99, True), (65., False), (77.99, False), (80., True)])
+def test_distinct_raw_and_filtered_speed_bands(mph, expected):
+  f = Fixture()
+  f.state.vEgo = f.state.vEgoRaw = mph * .44704
+  assert any([f.step(i) for i in range(55)]) is expected
+  if expected:
+    f.state.vEgoRaw = 66 * .44704
+    assert not f.step(56)
+    assert not f.hold.history
+
+
+@pytest.mark.parametrize(('mph','expected'), [(62., True), (80., False)])
+def test_mid_speed_hold_remembers_the_first_of_three_slow_reversals(mph, expected):
+  f = Fixture()
+  f.state.vEgo = f.state.vEgoRaw = mph * .44704
+  # Brief commands on opposite sides occupy a little over three seconds.
+  # At the final sample only the longer mid-speed history contains all three.
+  changed = []
+  for i in range(76):
+    direction = -1 if 3 <= i <= 5 or i >= 74 else 1 if 40 <= i <= 70 else 0
+    changed.append(f.step(i, forced_sign=direction))
+  assert changed[74] is expected

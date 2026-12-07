@@ -81,7 +81,7 @@ def test_uncertain_or_curved_model(field, value):
 @pytest.mark.parametrize('field,value', [
   ('pin_quality',2),('pin_age',120_000_000),('yaw_age',120_000_000),('sat_age',120_000_000),('ev_age',40_000_001),
   ('sat',True),('ford_override',4094*.03663-75.),('ford_override',float('nan')),('gyro_multiplier',float('nan')),
-  ('state.vEgo',78*.44704-.001),('state.vEgoRaw',85*.44704),('state.steeringPressed',True),('state.leftBlinker',True),
+  ('state.vEgo',70*.44704-.001),('state.vEgoRaw',85*.44704),('state.steeringPressed',True),('state.leftBlinker',True),
   ('state.brakePressed',True),('state.gasPressed',True),('state.vehicleSensorsInvalid',True),('policy.human_turn_active',True),
   ('control.latActive',False),('state.cruiseState.enabled',False)])
 def test_interruption_releases_and_requires_new_history(field,value):
@@ -120,7 +120,8 @@ def test_generation_and_sensor_timestamp_regression_clear_history():
   assert not any([f.step(i) for i in range(100,140)])
 
 
-@pytest.mark.parametrize(('mph','expected'), [(59.99, False), (60., True), (64.99, True), (65., False), (77.99, False), (80., True)])
+@pytest.mark.parametrize(('mph','expected'), [(59.99, False), (60., True), (64.99, True), (65., False), (69.99, False),
+                                             (70., True), (77.99, True), (80., True), (84.99, True), (85., False)])
 def test_distinct_raw_and_filtered_speed_bands(mph, expected):
   f = Fixture()
   f.state.vEgo = f.state.vEgoRaw = mph * .44704
@@ -131,14 +132,27 @@ def test_distinct_raw_and_filtered_speed_bands(mph, expected):
     assert not f.hold.history
 
 
-@pytest.mark.parametrize(('mph','expected'), [(62., True), (80., False)])
-def test_mid_speed_hold_remembers_the_first_of_three_slow_reversals(mph, expected):
+@pytest.mark.parametrize('mph', [62., 72., 84.])
+def test_hold_remembers_slow_reversals(mph):
   f = Fixture()
   f.state.vEgo = f.state.vEgoRaw = mph * .44704
   # Brief commands on opposite sides occupy a little over three seconds.
-  # At the final sample only the longer mid-speed history contains all three.
+  # Three seconds misses the first reversal and four seconds retains it.
   changed = []
   for i in range(76):
     direction = -1 if 3 <= i <= 5 or i >= 74 else 1 if 40 <= i <= 70 else 0
     changed.append(f.step(i, forced_sign=direction))
-  assert changed[74] is expected
+  assert changed[74]
+
+
+@pytest.mark.parametrize(('mph', 'offset', 'retained'), [(62., .30, False), (72., .30, True), (84., .30, True), (84., .36, False)])
+def test_only_centered_commands_use_history(mph, offset, retained):
+  f = Fixture()
+  f.state.vEgo = f.state.vEgoRaw = mph * .44704
+  assert any([f.step(i) for i in range(49)])
+  left, right = f.policy.model.laneLines[1:3]
+  left.y, right.y = [-1.8 + offset], [1.8 + offset]
+  assert not any([f.step(i) for i in range(49, 61)])
+  assert bool(f.hold.history) is retained
+  left.y, right.y = [-1.8], [1.8]
+  assert any([f.step(i) for i in range(61, 69)]) is retained

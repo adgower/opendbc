@@ -39,6 +39,16 @@ ECU_PART_NUMBER = {
 
 
 class TestFordFW(unittest.TestCase):
+  def test_pscm_report_queries_do_not_contribute_to_fingerprinting(self):
+    reads = FW_QUERY_CONFIG.requests[-3:]
+    for read, did in zip(reads, (b'\xf1\x88', b'\xf1\x0a', b'\xf1\x24'), strict=True):
+      assert read.request[-1] == b'\x22' + did
+      assert read.response[-1] == b'\x62' + did
+      assert read.whitelist_ecus == [Ecu.eps] and read.bus == 0 and read.logging
+    reports = [CarParams.CarFw(ecu=Ecu.eps, address=0x730, brand='ford', bus=r.bus, logging=r.logging,
+                               request=r.request, fwVersion=b'REPORT-ONLY') for r in reads]
+    assert build_fw_dict(reports, 'ford') == {}
+
   def test_fw_query_config(self):
     for (ecu, addr, subaddr) in FW_QUERY_CONFIG.extra_ecus:
       assert ecu in ECU_ADDRESSES, "Unknown ECU"

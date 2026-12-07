@@ -5,13 +5,13 @@ from collections import deque
 from opendbc.car.ford.lateral_angle import AngleLateralResult, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES, interp
 
 
-def straight_preview(model):
+def straight_preview(model, *, center_tolerance=.25):
   if str(model.meta.laneChangeState) != 'off' or len(model.laneLines) != 4 or len(model.laneLineProbs) < 3:
     return False
   if not all(.82 <= model.laneLineProbs[i] <= 1. and len(model.laneLines[i].y) for i in (1, 2)):
     return False
   left, right = model.laneLines[1].y[0], model.laneLines[2].y[0]
-  if not (2.3 < right - left < 4.5 and abs(left + right) <= .5):
+  if not (2.3 < right - left < 4.5 and abs(left + right) <= 2 * center_tolerance):
     return False
   times, yaws = model.orientationRate.t, model.orientationRate.z
   speed_times, speeds = model.velocity.t, model.velocity.x
@@ -40,6 +40,7 @@ class CenteredCommandHold:
     self.stamps = ()
     self.preview_stamp = None
     self.preview_ok = False
+    self.centered = False
     self.handoff = False
 
   @property
@@ -72,7 +73,10 @@ class CenteredCommandHold:
     self.generation = ev['generation']
     self.stamps = stamps
     if self.preview_stamp != policy.model_ns:
-      self.preview_ok = straight_preview(policy.model)
+      # The inner band authorizes a hold. Only retain observations across the
+      # outer band, so a small centering excursion cannot erase a real reversal.
+      self.preview_ok = straight_preview(policy.model, center_tolerance=.35 if state.vEgo >= 70 * .44704 else .25)
+      self.centered = self.preview_ok and abs(policy.model.laneLines[1].y[0] + policy.model.laneLines[2].y[0]) <= .5
       self.preview_stamp = policy.model_ns
     request = ev['k'] * state.vEgo ** 2
     gyro_ay = ev['yaw'] * state.vEgo
@@ -80,8 +84,7 @@ class CenteredCommandHold:
       return False
     ford_ay = -math.radians(ford) * state.vEgo
     self.history.append((now, request, min(ford_ay, gyro_ay), max(ford_ay, gyro_ay)))
-    # The paired 60–65 mph runs have slower steering reversals than the high-speed runs.
-    horizon_ns = 4_000_000_000 if state.vEgo < 65 * .44704 else 3_000_000_000
+    horizon_ns = 4_000_000_000
     while now - self.history[0][0] > horizon_ns:
       self.history.popleft()
     if now - self.history[0][0] < 2_000_000_000:
@@ -104,7 +107,7 @@ class CenteredCommandHold:
     path = result.path_angle
     previous, self.previous = self.previous, path
     low_band = 60 * .44704 <= state.vEgo < 65 * .44704 and 60 * .44704 <= state.vEgoRaw < 65 * .44704
-    high_band = 78 * .44704 <= state.vEgo < 85 * .44704 and 78 * .44704 <= state.vEgoRaw < 85 * .44704
+    high_band = 70 * .44704 <= state.vEgo < 85 * .44704 and 70 * .44704 <= state.vEgoRaw < 85 * .44704
     if (not control.latActive or policy.human_turn_active or state.vehicleSensorsInvalid or not state.cruiseState.enabled
         or state.steeringPressed or state.brakePressed or state.gasPressed or state.leftBlinker or state.rightBlinker
         or not (low_band or high_band)):
@@ -120,7 +123,7 @@ class CenteredCommandHold:
     if eligible is False:
       self.reset()
       return result
-    if previous is None or not (eligible or self.handoff):
+    if not self.centered or previous is None or not (eligible or self.handoff):
       self.handoff = False
       return result
 

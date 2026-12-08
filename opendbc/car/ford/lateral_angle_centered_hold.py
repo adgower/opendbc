@@ -5,29 +5,36 @@ from collections import deque
 from opendbc.car.ford.lateral_angle import AngleLateralResult, _SOFT_ROC_SPEEDS, _SOFT_ROC_VALUES, interp
 
 
-def straight_preview(model, *, center_tolerance=.25):
+def _preview_peak(model, center_tolerance):
   if str(model.meta.laneChangeState) != 'off' or len(model.laneLines) != 4 or len(model.laneLineProbs) < 3:
-    return False
+    return math.inf
   if not all(.82 <= model.laneLineProbs[i] <= 1. and len(model.laneLines[i].y) for i in (1, 2)):
-    return False
+    return math.inf
   left, right = model.laneLines[1].y[0], model.laneLines[2].y[0]
   if not (2.3 < right - left < 4.5 and abs(left + right) <= 2 * center_tolerance):
-    return False
+    return math.inf
   times, yaws = model.orientationRate.t, model.orientationRate.z
   speed_times, speeds = model.velocity.t, model.velocity.x
   if not (5 <= len(times) == len(yaws) == len(speed_times) == len(speeds) and times[0] <= 0. and times[-1] >= 1.):
-    return False
+    return math.inf
   past = -math.inf
   horizon_checked = False
+  peak = 0.
   for i, t in enumerate(times):
     if not math.isfinite(t) or t <= past or speed_times[i] != t:
-      return False
+      return math.inf
     past = t
     if not horizon_checked:
-      if not abs(yaws[i] * speeds[i]) < .35:
-        return False
+      acceleration = abs(yaws[i] * speeds[i])
+      if not acceleration < .45:
+        return math.inf
+      peak = max(peak, acceleration)
       horizon_checked = t >= 1.
-  return horizon_checked
+  return peak if horizon_checked else math.inf
+
+
+def straight_preview(model, *, center_tolerance=.25):
+  return _preview_peak(model, center_tolerance) < .35
 
 
 class CenteredCommandHold:
@@ -41,6 +48,7 @@ class CenteredCommandHold:
     self.preview_stamp = None
     self.preview_ok = False
     self.centered = False
+    self.preview_lateral_accel = self.lane_offset = math.inf
     self.handoff = False
 
   @property
@@ -72,21 +80,31 @@ class CenteredCommandHold:
       self.reset()
     self.generation = ev['generation']
     self.stamps = stamps
+    upper_band = min(state.vEgo, state.vEgoRaw) >= 78 * .44704
+    # The recorded lane center and vehicle yaw can briefly swing outside the
+    # command gate during a highway correction. Keep observing the reversals.
     if self.preview_stamp != policy.model_ns:
-      # The inner band authorizes a hold. Only retain observations across the
-      # outer band, so a small centering excursion cannot erase a real reversal.
-      self.preview_ok = straight_preview(policy.model, center_tolerance=.35 if state.vEgo >= 70 * .44704 else .25)
-      self.centered = self.preview_ok and abs(policy.model.laneLines[1].y[0] + policy.model.laneLines[2].y[0]) <= .5
+      peak = _preview_peak(policy.model, .45)
+      self.preview_lateral_accel = peak
+      self.lane_offset = (abs(policy.model.laneLines[1].y[0] + policy.model.laneLines[2].y[0]) * .5
+                          if math.isfinite(peak) else math.inf)
       self.preview_stamp = policy.model_ns
+    observation_accel = .45 if upper_band else .35
+    observation_offset = .45 if upper_band else (.35 if state.vEgo >= 70 * .44704 else .25)
+    self.preview_ok = self.preview_lateral_accel < observation_accel and self.lane_offset <= observation_offset
+    self.centered = self.preview_lateral_accel < .35 and self.lane_offset <= .25
     request = ev['k'] * state.vEgo ** 2
     gyro_ay = ev['yaw'] * state.vEgo
-    if not self.preview_ok or not abs(request) < .35 or not math.isfinite(gyro_ay):
+    if not self.preview_ok or not abs(request) < observation_accel or not math.isfinite(gyro_ay):
       return False
     ford_ay = -math.radians(ford) * state.vEgo
     self.history.append((now, request, min(ford_ay, gyro_ay), max(ford_ay, gyro_ay)))
     horizon_ns = 4_000_000_000
     while now - self.history[0][0] > horizon_ns:
       self.history.popleft()
+    if abs(request) >= .35:
+      self.handoff = False
+      return None
     if now - self.history[0][0] < 2_000_000_000:
       return None
     direction = reversals = 0

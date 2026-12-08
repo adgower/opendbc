@@ -34,15 +34,16 @@ class Fixture:
   def read(self):
     return self.now - self.sat_age, not self.sat, self.now - self.yaw_age, self.ford if self.ford_override is None else self.ford_override
 
-  def step(self, i, reserved=0., forced_sign=None):
+  def step(self, i, reserved=0., forced_sign=None, *, demand=.09, new_model=True):
     self.now += 50_000_000
     sign = (-1 if (i // 6) % 2 else 1) if forced_sign is None else forced_sign
     self.ford = -math.degrees(sign * .20 / self.state.vEgo)
     self.parser.ts_nanos['SteeringPinion_Data'] = {'StePinComp_An_Est': self.now - self.pin_age}
     self.parser.vl['SteeringPinion_Data'] = {'StePinCompAnEst_D_Qf': self.pin_quality}
-    self.policy.latest_evidence = dict(t=self.now, k=sign*.09/self.state.vEgo**2, yaw=sign*self.gyro_multiplier*.20/self.state.vEgo,
+    self.policy.latest_evidence = dict(t=self.now, k=sign*demand/self.state.vEgo**2, yaw=sign*self.gyro_multiplier*.20/self.state.vEgo,
                                       generation=self.policy.generation, stamps=(self.now-self.ev_age, self.now, self.now))
-    self.policy.model_ns = self.now
+    if new_model:
+      self.policy.model_ns = self.now
     cmd = AngleLateralResult(sign*.003, .0008)
     self.raw.path_angle_last = cmd.path_angle + reserved
     result = self.hold.apply(cmd, self.policy, self.control, self.state)
@@ -145,7 +146,7 @@ def test_hold_remembers_slow_reversals(mph):
   assert changed[74]
 
 
-@pytest.mark.parametrize(('mph', 'offset', 'retained'), [(62., .30, False), (72., .30, True), (84., .30, True), (84., .36, False)])
+@pytest.mark.parametrize(('mph', 'offset', 'retained'), [(62., .30, False), (72., .30, True), (72., .36, False), (84., .30, True), (84., .36, True), (84., .46, False)])
 def test_only_centered_commands_use_history(mph, offset, retained):
   f = Fixture()
   f.state.vEgo = f.state.vEgoRaw = mph * .44704
@@ -156,3 +157,31 @@ def test_only_centered_commands_use_history(mph, offset, retained):
   assert bool(f.hold.history) is retained
   left.y, right.y = [-1.8], [1.8]
   assert any([f.step(i) for i in range(61, 69)]) is retained
+
+
+@pytest.mark.parametrize(('mph', 'accel', 'retain'), [(72., .40, False), (84., .40, True), (84., .46, False)])
+def test_brief_preview_excursion_only_records_history(mph, accel, retain):
+  f = Fixture()
+  f.state.vEgo = f.state.vEgoRaw = mph * .44704
+  assert any([f.step(i) for i in range(49)])
+  model = f.policy.model
+  model.orientationRate.z[3] = accel / model.velocity.x[3]
+  assert not any([f.step(i) for i in range(49, 55)])
+  assert bool(f.hold.history) is retain
+  model.orientationRate.z[3] = 0.
+  assert any([f.step(i) for i in range(55, 65)]) is retain
+
+
+def test_reuse_preview_across_speed_and_request_boundaries():
+  f = Fixture()
+  f.state.vEgo = f.state.vEgoRaw = 84. * .44704
+  assert any([f.step(i) for i in range(49)])
+  assert not f.step(49, demand=.40)
+  assert f.hold.history and not f.hold.handoff
+  assert any([f.step(i, new_model=(i != 50)) for i in range(50, 57)])
+  f.policy.model.orientationRate.z[3] = .40 / f.policy.model.velocity.x[3]
+  assert not f.step(57)
+  assert f.hold.history
+  f.state.vEgoRaw = 77.9 * .44704
+  assert not f.step(58, new_model=False)
+  assert not f.hold.history

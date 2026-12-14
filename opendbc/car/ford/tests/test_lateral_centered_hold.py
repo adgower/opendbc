@@ -8,7 +8,9 @@ from opendbc.car.ford.lateral_angle_centered_hold import CenteredCommandHold, st
 
 
 def model():
-  line = lambda y: NS(y=[y])
+  def line(y):
+    return NS(y=[y])
+
   return NS(laneLines=[line(-4.), line(-1.8), line(1.8), line(4.)], laneLineProbs=[0., 1., 1., 0.], meta=NS(laneChangeState='off'),
             orientationRate=NS(t=[0., .15, .4, .75, 1., 1.5], z=[0.] * 6), velocity=NS(t=[0., .15, .4, .75, 1., 1.5], x=[36.] * 6))
 
@@ -88,9 +90,12 @@ def test_uncertain_or_curved_model(field, value):
 def test_interruption_releases_and_requires_new_history(field,value):
   f=Fixture()
   assert any([f.step(i) for i in range(49)])
-  root=f
-  for key in field.split('.')[:-1]:root=getattr(root,key)
-  key=field.split('.')[-1]; old=getattr(root,key);setattr(root,key,value)
+  root = f
+  *parts, key = field.split('.')
+  for part in parts:
+    root = getattr(root, part)
+  old = getattr(root, key)
+  setattr(root, key, value)
   assert not f.step(49)
   setattr(root,key,old)
   assert not any([f.step(i) for i in range(50,89)])
@@ -105,7 +110,8 @@ def test_existing_physical_trim_takes_priority_in_both_directions():
 
 def test_one_direction_or_opposed_yaw_sensors_never_confirm():
   for fixed,gyro in ((1,1.),(None,-1.)):
-    f=Fixture();f.gyro_multiplier=gyro
+    f = Fixture()
+    f.gyro_multiplier = gyro
     assert not any([f.step(i,forced_sign=fixed) for i in range(100)])
 
 
@@ -121,19 +127,47 @@ def test_generation_and_sensor_timestamp_regression_clear_history():
   assert not any([f.step(i) for i in range(100,140)])
 
 
-@pytest.mark.parametrize(('mph','expected'), [(59.99, False), (60., True), (64.99, True), (65., False), (69.99, False),
-                                             (70., True), (77.99, True), (80., True), (84.99, True), (85., False)])
-def test_distinct_raw_and_filtered_speed_bands(mph, expected):
+@pytest.mark.parametrize(('mph', 'expected'), [(59.99, False), (60., True), (64.99, True), (65., True), (69.99, True),
+                                              (70., True), (77.99, True), (80., True), (84.99, True), (85., False)])
+def test_raw_and_filtered_speed_bands(mph, expected):
   f = Fixture()
   f.state.vEgo = f.state.vEgoRaw = mph * .44704
   assert any([f.step(i) for i in range(55)]) is expected
   if expected:
-    f.state.vEgoRaw = 66 * .44704
+    f.state.vEgoRaw = (68 if mph < 66 else 65) * .44704
     assert not f.step(56)
     assert not f.hold.history
 
 
-@pytest.mark.parametrize('mph', [62., 72., 84.])
+@pytest.mark.parametrize(('filtered', 'raw'), [(60.1, 59.9), (84.9, 85.), (66.2, 67.3), (70.2, 69.1), (64.9, 66.)])
+def test_speed_disagreement_or_out_of_range_resets_history(filtered, raw):
+  f = Fixture()
+  f.state.vEgo = f.state.vEgoRaw = filtered * .44704
+  assert any([f.step(i) for i in range(48)])
+  f.state.vEgoRaw = raw * .44704
+  assert not f.step(48)
+  assert not f.hold.history
+
+
+@pytest.mark.parametrize("boundary", [65., 70.])
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_small_speed_crossings_keep_history_but_not_during_lane_changes(boundary, direction):
+  f = Fixture()
+  f.state.vEgo = f.state.vEgoRaw = (boundary - direction * .2) * .44704
+  assert any([f.step(i) for i in range(48)])
+  f.state.vEgoRaw = (boundary + direction * .2) * .44704
+  assert f.step(48)
+  f.state.vEgo = f.state.vEgoRaw
+  assert len(f.hold.history) == 49
+  assert f.step(49)
+  f.state.rightBlinker = True
+  assert not f.step(50)
+  assert not f.hold.history
+  f.state.rightBlinker = False
+  assert not any(f.step(i) for i in range(51, 91))
+
+
+@pytest.mark.parametrize('mph', [62., 68., 72., 84.])
 def test_hold_remembers_slow_reversals(mph):
   f = Fixture()
   f.state.vEgo = f.state.vEgoRaw = mph * .44704
@@ -146,7 +180,8 @@ def test_hold_remembers_slow_reversals(mph):
   assert changed[74]
 
 
-@pytest.mark.parametrize(('mph', 'offset', 'retained'), [(62., .30, False), (72., .30, True), (72., .36, False), (84., .30, True), (84., .36, True), (84., .46, False)])
+@pytest.mark.parametrize(('mph', 'offset', 'retained'), [(62., .30, False), (68., .30, False), (72., .30, True), (72., .36, False),
+                                                        (84., .30, True), (84., .36, True), (84., .46, False)])
 def test_only_centered_commands_use_history(mph, offset, retained):
   f = Fixture()
   f.state.vEgo = f.state.vEgoRaw = mph * .44704

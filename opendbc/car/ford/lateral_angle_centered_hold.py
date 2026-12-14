@@ -126,9 +126,13 @@ class CenteredCommandHold:
     previous, self.previous = self.previous, path
     low_band = 60 * .44704 <= state.vEgo < 65 * .44704 and 60 * .44704 <= state.vEgoRaw < 65 * .44704
     high_band = 70 * .44704 <= state.vEgo < 85 * .44704 and 70 * .44704 <= state.vEgoRaw < 85 * .44704
+    # Keep the same straight-road history across 65 and 70 mph. Only bridge
+    # the gap when both speed estimates agree within one mph.
+    bridge = (60 * .44704 <= state.vEgo < 85 * .44704 and 60 * .44704 <= state.vEgoRaw < 85 * .44704
+              and abs(state.vEgo - state.vEgoRaw) < .44704)
     if (not control.latActive or policy.human_turn_active or state.vehicleSensorsInvalid or not state.cruiseState.enabled
         or state.steeringPressed or state.brakePressed or state.gasPressed or state.leftBlinker or state.rightBlinker
-        or not (low_band or high_band)):
+        or not (low_band or high_band or bridge)):
       self.reset()
       return result
     # This is the installed high-speed branch's own untrimmed wheel-target reference.

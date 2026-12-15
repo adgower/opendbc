@@ -4,6 +4,9 @@ from dataclasses import dataclass, asdict
 import json
 import math
 from opendbc.car.ford.longitudinal_precharge import PRECHARGE_PROTOCOL_VERSION
+from opendbc.car.ford.longitudinal_handoff import MAX_PACING_DELTA
+
+PACING_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,16 @@ class Feedback:
 
   @classmethod
   def decode(cls, b):
-    return cls(**json.loads(b))
+    fields = json.loads(b)
+    return (PacedFeedback if 'pacing_version' in fields else cls)(**fields)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PacedFeedback(Feedback):
+  """Additional ramp comparison, separate from the exact coast receipt schema."""
+  pacing_version: int
+  unpaced_gas: float
+  unpaced_limited: bool
 
 
 @dataclass(frozen=True)
@@ -191,19 +203,30 @@ def _freeze_integral_base(now, epoch, sequence, error, target, wanted, speed, ph
   if not all(math.isfinite(x) for x in [now, error, target, wanted, speed, f.t, f.requested, f.gas]):
     return False
   fresh = 0 <= now - f.t <= 0.100000001 and f.epoch == epoch and 0 <= f.sequence <= sequence
+  gas, limited = f.gas, f.limited
+  # A deliberate, bounded easing of positive propulsion is not a loss of
+  # authority. Only the PID's normal ramp comparison uses this reference.
+  # Missing or inconsistent receipts fall back to the actual command.
+  if (isinstance(f, PacedFeedback) and f.pacing_version == PACING_VERSION and fresh and epoch > 0 and f.sequence > 0
+      and f.allocator_phase == 'engineRamp'
+      and f.limited and not f.precharge and not f.reference_brake and allocator_feedback_valid(f)
+      # Float32 reporting can round the final step to the target or leave a one-ULP difference.
+      and 0. <= f.gas <= f.unpaced_gas <= min(2., f.requested) and f.unpaced_gas - f.gas <= MAX_PACING_DELTA + 1e-6
+      and (f.unpaced_limited or math.isclose(f.unpaced_gas, f.requested, rel_tol=1.2e-7, abs_tol=2e-9))):
+    gas, limited = f.unpaced_gas, f.unpaced_limited
   return bool(
     fresh
     and f.valid
     and not f.fault
     and not f.brake
-    and f.limited
+    and limited
     and phase == "pid"
     and speed >= 3.0
     and error > 0
     and target >= 0
     and wanted > 0.02
     and f.requested > 0.02
-    and wanted > max(f.gas, 0.0) + 0.011
+    and wanted > max(gas, 0.0) + 0.011
   )
 
 
@@ -304,12 +327,16 @@ def feedback_from_wire(f):
   phase_raw = getattr(phase, 'raw', None)
   phases = ('inactive', 'brake', 'precharge', 'release', 'engineRamp', 'drive', 'fault')
   phase_name = (phases[phase_raw] if 0 <= phase_raw < len(phases) else 'unknown') if phase_raw is not None else str(phase)
-  return Feedback(
+  feedback = Feedback(
     f.producerMonoTime / 1e9, int(f.epoch), int(f.sequence), float(f.requested), float(f.gas), bool(f.brake), bool(f.limited), bool(f.valid), bool(f.fault),
     int(getattr(f, 'allocatorVersion', 0)), bool(getattr(f, 'precharge', False)), bool(getattr(f, 'referenceBrake', False)),
     phase_name, float(getattr(f, 'prechargeAge', 0.)), float(getattr(f, 'budgetRemaining', 0.)),
     str(getattr(f, 'reason', '')),
   )
+  if getattr(f, 'pacingVersion', 0) == PACING_VERSION:
+    return PacedFeedback(**vars(feedback), pacing_version=PACING_VERSION, unpaced_gas=float(f.unpacedGas),
+                         unpaced_limited=bool(f.unpacedLimited))
+  return feedback
 
 
 def coordination_available(CP):

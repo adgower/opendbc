@@ -450,6 +450,11 @@ class ReferenceControl:
       and str(CC.hudControl.visualAlert) != "fcw"
     )
 
+  def pacing_allowed(self):
+    """Leave coast selection and the entire release recovery to their own limiter."""
+    return (self.gate.scope and not self.gate.selected and not self.gate.deferred
+            and not self.handoff.recovering and self.episode is None)
+
   def finish(self, controller, CC, output, now_ns):
     """Attach only policy provenance to the final actual feedback facts."""
     g, q, f = self.gate, CC.navigatorLongitudinal, output

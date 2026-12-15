@@ -400,6 +400,10 @@ struct CarControl {
     allocatorPhase @14 :AllocatorPhase;
     prechargeAge @15 :Float64;  # episode age at producerMonoTime
     budgetRemaining @16 :Float64;
+    # Optional comparison for PID anti-windup. gas/limited always describe the actual request.
+    pacingVersion @17 :UInt8;
+    unpacedGas @18 :Float32;
+    unpacedLimited @19 :Bool;
 
     enum AllocatorPhase {
       inactive @0;

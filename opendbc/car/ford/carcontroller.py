@@ -9,7 +9,7 @@ from opendbc.car.ford.longitudinal_release import ReleaseGate
 from opendbc.car.ford.longitudinal_coast import BoundedCoastAdmission
 from opendbc.car.ford.longitudinal_restart import CoastClearance, CoastLease
 from opendbc.car.ford.longitudinal_retention import make_retention_owner, consumer_scope, RetentionReceipt
-from opendbc.car.ford.longitudinal_coordination import GradeLease, Feedback, coordination_available
+from opendbc.car.ford.longitudinal_coordination import GradeLease, Feedback, PACING_VERSION, PacedFeedback, coordination_available
 from opendbc.car.ford.longitudinal_precharge import SignedCoastAllocator, PRECHARGE_PROTOCOL_VERSION, allocator_request_valid
 from opendbc.car.ford.values import CarControllerParams, FordFlags, FordPrefLateralControl, CAR
 from opendbc.car.interfaces import CarControllerBase, V_CRUISE_MAX
@@ -58,6 +58,7 @@ class CarController(CarControllerBase):
     self.precharge_allocator = SignedCoastAllocator()
     self.last_allocation = None
     self.long_handoff = Handoff(0.5, 0.02)
+    self.alpha_smoothing = None
     self.prediction_pilot = None  # no permit, no prediction overlay
     self.longitudinal_coordination_enabled = False  # explicit offroad opt-in from card
     self.coast_reference_enabled = False  # startup-only, no helper allocated when off
@@ -407,6 +408,9 @@ class CarController(CarControllerBase):
             gas = CarControllerParams.INACTIVE_GAS
         if coordinated and self.last_admission.coast:
           gas = CarControllerParams.INACTIVE_GAS
+        self.long_handoff.smooth_rise = (self.alpha_smoothing is not None and self.prediction_pilot is None
+                                         and self.retention_owner is None and self.alpha_smoothing.eligible(now_nanos, CC, CS.out)
+                                         and (not self.coast_reference_enabled or self.coast_reference.pacing_allowed()))
         self.last_handoff = self.long_handoff.update(now_nanos / 1e9, CC.longActive, bool(self.brake_request or self.precharge_request), gas,
                                                     pitch_valid, CC.actuators.longControlState == LongCtrlState.stopping,
                                                     bounded_coast=(coordinated and self.last_allocation is not None
@@ -456,6 +460,11 @@ class CarController(CarControllerBase):
       if self.coast_reference_enabled and coordinated:
         self.coast_reference.actual_accel = accel
         self.last_feedback = self.coast_reference.finish(self, CC, self.last_feedback, now_nanos)
+      if (coordinated and self.alpha_smoothing is not None and self.long_handoff.unpaced_gas > 0.
+          and allocator_phase == 'engineRamp' and 0. <= gas < self.long_handoff.unpaced_gas):
+        self.last_feedback = PacedFeedback(**vars(self.last_feedback), pacing_version=PACING_VERSION,
+                                           unpaced_gas=self.long_handoff.unpaced_gas,
+                                           unpaced_limited=self.long_handoff.unpaced_limited)
       stopping = CC.actuators.longControlState == LongCtrlState.stopping
       # TODO: look into using the actuators packet to send the desired speed
       acc_msg = fordcan.create_acc_msg(self.packer, self.CAN, CC.longActive, gas, accel, stopping, self.brake_request, v_ego_kph=V_CRUISE_MAX,
@@ -522,6 +531,10 @@ class CarController(CarControllerBase):
       output.allocatorPhase = f.allocator_phase
       output.prechargeAge = f.precharge_age
       output.budgetRemaining = f.budget_remaining
+      paced = isinstance(f, PacedFeedback)
+      output.pacingVersion = f.pacing_version if paced else 0
+      output.unpacedGas = f.unpaced_gas if paced else 0.
+      output.unpacedLimited = f.unpaced_limited if paced else False
 
     self.frame += 1
     return new_actuators, can_sends

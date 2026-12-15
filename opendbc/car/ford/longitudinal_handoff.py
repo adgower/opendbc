@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import math
 
+MAX_PACING_DELTA = .02
+
 
 @dataclass(frozen=True)
 class Result:
@@ -16,6 +18,9 @@ class Handoff:
     assert math.isfinite(rise_rate) and rise_rate > 0
     assert math.isfinite(qualify_s) and qualify_s >= 0.02
     self.rise_rate = rise_rate
+    self.smooth_rise = False
+    self.unpaced_gas = 0.
+    self.unpaced_limited = False
     self.qualify_s = qualify_s
     self.last_time = None
     self.since = None
@@ -24,6 +29,8 @@ class Handoff:
   def withdraw(self, state, reason):
     self.since = None
     self.last_valid = None
+    self.unpaced_gas = 0.
+    self.unpaced_limited = False
     return Result(-5.0, state, reason)
 
   def update(self, now, active, brake, target, pitch_valid, stopping, *, bounded_coast=False):
@@ -51,9 +58,24 @@ class Handoff:
       self.since = now
     if now - self.since + 1e-9 < self.qualify_s:
       return Result(-5.0, "qualify", "brake_clear_qualification")
+    reference = self.unpaced_gas
+    self.unpaced_gas = 0.
+    self.unpaced_limited = False
     if self.last_valid is None:
       gas = min(target, 0.0)
     else:
       gas = min(target, self.last_valid + self.rise_rate * dt)
+      # Ease only the last part of a small rise while pacing a highway lead.
+      # Store the applied value so losing the lead cannot bypass the usual ramp.
+      pacing = self.smooth_rise and 0. <= self.last_valid < gas and target <= .2
+      if reference or pacing:
+        # Track the same ramp without pacing until the applied gas catches up.
+        # Never use that higher value to bypass the rise limit on actual commands.
+        nominal = min(target, reference + self.rise_rate * dt) if reference else gas
+        if pacing:
+          gas = min(gas, max(nominal - MAX_PACING_DELTA, target - .04, self.last_valid + .25 * dt))
+        if nominal > gas:
+          self.unpaced_gas = nominal
+          self.unpaced_limited = nominal < target - 1e-9
     self.last_valid = gas
     return Result(gas, "resume" if gas < target - 1e-9 else "drive", "bounded_rise" if gas < target - 1e-9 else "at_target")
